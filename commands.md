@@ -1,21 +1,23 @@
 # Commands used
 
-## Connect to the instance (Windows PowerShell)
+Grouped by task. Replace `<ELASTIC-IP>` with the server's public address.
 
-Restrict the key file's permissions (SSH refuses keys other users can read):
+## 1. Connect to the instance (Windows PowerShell)
+
+Restrict the key file's permissions. SSH refuses keys that other users can read:
 
 ```powershell
 icacls .\nginx-key.pem /inheritance:r
 icacls .\nginx-key.pem /grant:r "$($env:USERNAME):(R)"
 ```
 
-Connect with the instance's **public IPv4** (Ubuntu's default user is `ubuntu`):
+Connect (Ubuntu's default user is `ubuntu`):
 
 ```powershell
-ssh -i .\nginx-key.pem ubuntu@<EC2-PUBLIC-IP>
+ssh -i .\nginx-key.pem ubuntu@<ELASTIC-IP>
 ```
 
-## Install and run NGINX (Ubuntu)
+## 2. Install and run NGINX (Ubuntu)
 
 ```bash
 sudo apt update
@@ -25,15 +27,15 @@ sudo systemctl start nginx
 sudo systemctl status nginx
 ```
 
-## Test and troubleshoot (PowerShell)
+## 3. Test and troubleshoot
 
-Is port 22 reachable? (`TcpTestSucceeded` is the line that matters; ping is blocked by default on EC2.)
+Is port 22 reachable? `TcpTestSucceeded` is the line that matters, because ping is blocked on EC2 by default:
 
 ```powershell
-Test-NetConnection <EC2-PUBLIC-IP> -Port 22
+Test-NetConnection <ELASTIC-IP> -Port 22
 ```
 
-What does the domain resolve to? With the Cloudflare proxy on, this returns Cloudflare IPs, not the EC2 IP:
+What does the domain resolve to? With the Cloudflare proxy on, this returns Cloudflare IPs, not the server's:
 
 ```powershell
 nslookup nginx.mahadgaal.co.uk 1.1.1.1
@@ -57,8 +59,15 @@ Find my public IPv4 (for the SSH security group rule):
 curl.exe -4 ifconfig.me
 ```
 
-## Cloudflare DNS record
+## 4. Cloudflare DNS record
 
 | Type | Name | Content | Proxy |
 |------|------|---------|-------|
-| A | `nginx` | EC2 public IPv4 | Proxied (SSL/TLS mode: Flexible) |
+| A | `nginx` | Elastic IP | Proxied (SSL/TLS mode: Flexible) |
+
+## 5. Security group rules
+
+| Type | Port | Source |
+|------|------|--------|
+| SSH | 22 | My IPv4 address (`/32`) |
+| HTTP | 80 | `0.0.0.0/0` |

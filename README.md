@@ -1,44 +1,63 @@
-# Networking: Domain + EC2 + DNS
+# Hosting a Website on AWS EC2 with NGINX, Cloudflare DNS and an Elastic IP
 
-Core assignment: buy a domain, deploy NGINX on an EC2 instance, point an A record at it, and load the default NGINX page over my own domain.
+![AWS EC2](https://img.shields.io/badge/AWS-EC2-FF9900?logo=amazonaws&logoColor=white)
+![Ubuntu](https://img.shields.io/badge/Ubuntu-26.04_LTS-E95420?logo=ubuntu&logoColor=white)
+![NGINX](https://img.shields.io/badge/NGINX-web_server-009639?logo=nginx&logoColor=white)
+![Cloudflare](https://img.shields.io/badge/Cloudflare-DNS_%2B_proxy-F38020?logo=cloudflare&logoColor=white)
 
-## What I built
+I bought a domain, launched an Ubuntu server on AWS EC2, installed NGINX, pointed a Cloudflare DNS record at it, and fixed the server's public address with an Elastic IP, so the default NGINX page loads on my own domain. This write-up covers the build, the problems I hit and how I diagnosed them.
 
-```
-Browser --> Cloudflare (DNS + proxy) --> EC2 instance (Ubuntu + NGINX)
+## What this demonstrates
+
+- Launching and securing a Linux server on **AWS EC2** (key pairs, security groups, least-privilege SSH access)
+- Installing and managing a service with **systemd** (NGINX)
+- **DNS**: A records, propagation, and checking resolution with `nslookup`
+- **Cloudflare**: registrar, DNS, proxy mode and SSL/TLS modes
+- **Troubleshooting** network faults methodically: SSH timeouts, an IPv6 rule mismatch, Cloudflare 522 errors and a changing public IP
+
+## Architecture
+
+```mermaid
+flowchart LR
+    A["Browser"] -->|"HTTPS"| B["Cloudflare: DNS and proxy"]
+    B -->|"HTTP on port 80"| C["Elastic IP"]
+    C --> D["EC2 t3.micro: Ubuntu and NGINX"]
+    E["Security group: SSH from my IP only, HTTP from anywhere"] -.-> D
 ```
 
 | Component | Detail |
 |-----------|--------|
 | Domain | `mahadgaal.co.uk`, registered with Cloudflare Registrar |
 | Hostname | `nginx.mahadgaal.co.uk` |
-| DNS | A record `nginx` pointing at the EC2 public IPv4, managed in Cloudflare |
+| DNS | A record `nginx` pointing at the Elastic IP, proxied through Cloudflare |
 | Compute | EC2 `t3.micro`, Ubuntu Server 26.04 LTS, `us-east-1` |
 | Web server | NGINX default site, enabled at boot with systemd |
+| Public address | AWS Elastic IP, so the address survives stop/start |
 | Firewall | Security group `launch-wizard-1`: SSH (22) from my IP only, HTTP (80) from anywhere |
-| Cloudflare | Record proxied, SSL/TLS mode set to Flexible |
+| TLS | Cloudflare SSL/TLS mode **Flexible** (HTTPS between visitor and Cloudflare) |
 
-## Screenshots
+## Walkthrough
 
-### 1. Configure EC2 Instance in AWS 
+### 1. Launch the EC2 instance
+
+- **AMI:** Ubuntu Server 26.04 LTS (free tier eligible)
+- **Instance type:** `t3.micro`
+- **Key pair:** a new `.pem` key pair for SSH
+- **Security group:** SSH from my IP only, plus HTTP from the internet
 
 ![Instance name and AMI](screenshots/01-launch-name-and-ami.png)
 
-<img width="1060" height="418" alt="Screenshot 2026-11-18 005405" src="https://github.com/user-attachments/assets/d59d4afc-abef-4063-a6a4-a0e56cdc4d79" />
-
-<img width="1071" height="589" alt="image" src="https://github.com/user-attachments/assets/8d3b1662-a27a-4882-9309-b92c25ac8fb9" />
-
-As you can see per message below "Rules with source of 0.0.0.0/0 allow all IP addresses to access your instance. We recommend setting security group rules to allow access from known IP
-addresses only" . I configure an Elastic IP which is mention on .4 if you scroll down. 
 
 
-## Installing and Configuring NGINX
+![EC2 launch settings (1 of 2)](https://github.com/user-attachments/assets/d59d4afc-abef-4063-a6a4-a0e56cdc4d79)
 
-The next step was to install NGINX on my EC2 instance.
+![EC2 launch settings (2 of 2)](https://github.com/user-attachments/assets/8d3b1662-a27a-4882-9309-b92c25ac8fb9)
 
-### 2. Install and Start NGINX
+The launch wizard warns about rules open to `0.0.0.0/0`. That is expected for HTTP, because the site has to be public, but SSH is limited to my own IP.
 
-First, I updated the package repositories, installed NGINX and configured the service to start automatically.
+### 2. Install and start NGINX
+
+I connected over SSH from PowerShell, then installed NGINX and enabled it at boot:
 
 ```bash
 sudo apt update
@@ -48,91 +67,97 @@ sudo systemctl start nginx
 sudo systemctl status nginx
 ```
 
-### 3. Configure DNS Records in Cloudflare
+`status` should show `active (running)`. Browsing to the instance's public IP returned the default "Welcome to nginx!" page, which confirmed the server and the port 80 rule worked before DNS was involved.
 
-Once NGINX was installed and running, I added an **A record** in my Cloudflare dashboard, pointing my domain to my EC2 instance's public IP address.
+![NGINX default page](screenshots/08-nginx-welcome-page.png)
 
-![Cloudflare DNS A Record](https://github.com/user-attachments/assets/a0f06b0b-5770-486c-8049-2eb1b521eb35)
+### 3. Create the DNS record in Cloudflare
 
-### 4. Configure an AWS Elastic IP
+I added an **A record** that points `nginx.mahadgaal.co.uk` at the server's public IPv4 address.
 
-I also noticed that my EC2 instance was using a dynamic public IP address, which could change if the instance was stopped and started again.
+| Type | Name | Content | Proxy |
+|------|------|---------|-------|
+| A | `nginx` | Elastic IP (hidden) | Proxied |
 
-To prevent this, I allocated and associated an **Elastic IP** with my EC2 instance. This ensures that my NGINX web server retains a consistent public IP address.
+![Cloudflare DNS A record](https://github.com/user-attachments/assets/a0f06b0b-5770-486c-8049-2eb1b521eb35)
 
-I've intentionally blurred the IP address in the screenshots to avoid exposing it.
+### 4. Fix the public IP with an Elastic IP
 
-![Elastic IP Configuration](https://github.com/user-attachments/assets/e7c3c601-31c4-4d63-bb89-be36fff17292)
+An instance's auto-assigned public IP is released when it is stopped, and a different one is assigned on restart. After a restart the A record pointed at an address that was no longer mine, and Cloudflare returned error 522.
 
-![Elastic IP Association](https://github.com/user-attachments/assets/957b9cd7-2e02-48fe-b3c3-536b89f19ae7)
+To fix it permanently I allocated an **Elastic IP**, associated it with the instance and updated the A record to use it. The address now stays the same through stop and start. The IP addresses are blurred in the screenshots.
 
-### 5. Final Result – NGINX Running on My Custom Domain
+![Elastic IP allocated](https://github.com/user-attachments/assets/e7c3c601-31c4-4d63-bb89-be36fff17292)
 
-Finally, I successfully accessed my NGINX web server using my own custom domain.
+![Elastic IP associated with the instance](https://github.com/user-attachments/assets/957b9cd7-2e02-48fe-b3c3-536b89f19ae7)
 
-![NGINX served on my own domain](screenshots/09-nginx-on-custom-domain.png)
+### 5. Result: NGINX on my own domain
 
+![NGINX served on nginx.mahadgaal.co.uk](screenshots/09-nginx-on-custom-domain.png)
 
-### Troubleshooting
+Checks I ran:
 
-**Cloudflare SSL/TLS Full mode option**
+```powershell
+nslookup nginx.mahadgaal.co.uk 1.1.1.1      # with the proxy on, this returns Cloudflare IPs
+curl.exe -I http://nginx.mahadgaal.co.uk     # expect HTTP 200 and a Server: nginx header
+```
+
+## Troubleshooting
+
+| Problem | Cause | Fix |
+|---------|-------|-----|
+| SSH: `Connection timed out` | I was connecting to the wrong IP, and my "My IP" security group rule held an **IPv6** address while my connection used **IPv4** | Used the instance's Public IPv4 and replaced the rule with an IPv4 one |
+| Browser "Connect" button fails | EC2 Instance Connect comes from AWS's IP ranges, so a rule limited to my IP blocks it | Expected behaviour. I SSH from PowerShell instead |
+| Cloudflare **522** on first load | With the proxy on, Cloudflare tried to reach the origin over HTTPS on port 443, but the server had no certificate and no 443 rule | Set SSL/TLS mode to **Flexible**, so Cloudflare connects over HTTP on port 80 |
+| Cloudflare **522** after a restart | The instance's auto-assigned public IP changed, so the A record was stale | Allocated an **Elastic IP** and updated the record |
+
+### How I diagnosed the SSH timeout
+
+`Test-NetConnection <ip> -Port 22` returned `TcpTestSucceeded : False`. The failed ping was expected, because EC2 blocks ICMP by default. A **timeout** (packets dropped) rather than **Permission denied** (key rejected) pointed at the network path, not the key. That led me to check the IP I was using, then the security group source, where I found the IPv6 rule.
+
+### How I diagnosed the Cloudflare 522
+
+The error page showed Browser OK, Cloudflare OK, Host error, so DNS and the proxy were fine and the origin connection was failing. The page loaded directly on the server's IP, so NGINX was healthy. Comparing the SSL/TLS mode with what the origin supports (port 80 only) explained the first 522. `nslookup` and the EC2 console showed the stale IP behind the second.
+
+<details>
+<summary>Screenshots from the troubleshooting</summary>
 
 ![Cloudflare SSL/TLS Full mode option](screenshots/07-cloudflare-ssl-full-option.png)
 
+</details>
 
+## Security considerations
+
+- **SSH is limited to my IP.** Only HTTP (80) is open to the internet, which keeps the SSH port out of bot scans and brute-force attempts.
+- **Key-based login only.** The `.pem` key stays out of the repository (`*.pem` is in `.gitignore`).
+- **No sensitive data in screenshots.** My home IP, the server's IP and account details are blurred.
+- **Flexible mode is a trade-off.** Traffic is encrypted between the visitor and Cloudflare, but not between Cloudflare and the server. That is acceptable for a default NGINX page, and not for anything handling real data. See next steps.
+
+## Cost and clean-up
+
+AWS charges for public IPv4 addresses, including Elastic IPs, and an Elastic IP that is not attached to a running instance is still billed. A stopped instance also keeps paying for its storage. When I am finished I terminate the instance and release the Elastic IP.
 
 ## What I learnt
 
-- **A records** map a hostname to an IPv4 address. The record is what turns `nginx.mahadgaal.co.uk` into my server.
-- **Security groups** are a stateful firewall around the instance. Each service needs its own inbound rule (SSH 22, HTTP 80, HTTPS 443), and nothing is open by default.
-- **Source IP matters.** Restricting SSH to my IP stops anyone else from even attempting a login, and cuts brute-force noise.
-- **IPv4 vs IPv6.** A rule for an IPv6 address does not match an IPv4 connection, and AWS will not convert one rule type into the other.
-- **Public vs private addresses.** The `172.31.x.x` address only works inside the VPC. DNS has to point at the public IPv4, which changes when an instance is stopped and started unless an Elastic IP is attached.
-- **Regions.** Resources live in one region (`us-east-1` here), and the console only shows the region selected in the top-right.
-- **Cloudflare proxy.** With the proxy on, `nslookup` returns Cloudflare addresses, not my server's. Cloudflare's SSL/TLS mode decides how it connects to the origin.
-- **Key pairs.** The private `.pem` file is downloaded once, must have restricted permissions, and must never be committed to Git.
-
-## Challenges and how I solved them
-
-### 1. SSH connection timed out
-
-**Symptom:** `ssh: connect to host ... port 22: Connection timed out`.
-
-**Diagnosis:** `Test-NetConnection <ip> -Port 22` returned `TcpTestSucceeded : False`. (The ping failure was expected, because EC2 blocks ICMP by default.) A timeout rather than "Permission denied" meant packets were not reaching the instance, so the key was not the problem. There were two causes:
-
-1. **Wrong IP.** I was connecting to my own public IP instead of the instance's **Public IPv4 address** from the EC2 console.
-2. **IPv6 rule.** The "My IP" option saved my IPv6 address, but my SSH connection went out over IPv4, so the rule never matched.
-
-**Fix:** I replaced the SSH rule with an IPv4 rule and used the instance's correct public IP. SSH now works with the source restricted to my IP.
-
-### 2. Browser "Connect" button fails with a restricted SSH rule
-
-EC2 Instance Connect in the browser connects from AWS's own IP ranges, not from my PC, so an SSH rule limited to my IP blocks it. That is the rule working as intended. I log in from PowerShell instead.
-
-### 3. Cloudflare error 522 (connection timed out)
-
-**Symptom:** the domain showed Cloudflare's 522 page: browser OK, Cloudflare OK, host error. The NGINX page loaded fine when I went directly to the instance's IP, so the server itself was healthy.
-
-**Cause:** with the proxy on, Cloudflare was trying to reach the origin over HTTPS on port 443. The instance had no HTTPS rule and no certificate, so the connection timed out.
-
-**Fix:** I set SSL/TLS mode to **Flexible**, so Cloudflare connects to the origin over HTTP on port 80, which was already open. The page loaded straight away.
-
-**Trade-off:** Flexible encrypts visitor-to-Cloudflare traffic but not Cloudflare-to-origin traffic. That is acceptable for a default NGINX page but not for anything real.
-
-## Security notes
-
-- SSH is restricted to my IP; only HTTP (80) is open to the internet.
-- The `.pem` key stays out of the repo (`*.pem` is in `.gitignore`).
-- Screenshots were checked for my home IP and AWS account ID before committing.
-
-## Cleanup
-
-When finished, terminate the instance and release any Elastic IP to avoid ongoing charges. A stopped instance still pays for its storage.
+- **A records** map a hostname to an IPv4 address, and they must track the address that actually belongs to the server.
+- **Security groups** are a stateful, allow-only firewall around the instance. Each service needs its own inbound rule.
+- **Restricting the source** of the SSH rule removes the server from broad internet scans.
+- **IPv4 and IPv6 rules are separate.** A rule for an IPv6 address will not match an IPv4 connection.
+- **Auto-assigned public IPs are temporary.** An Elastic IP is the AWS way to get a static address.
+- **A timeout and a refusal mean different things**, which narrows the search quickly: a timeout points at the network path, "permission denied" at credentials.
+- **Cloudflare's proxy changes what DNS returns**, and its SSL/TLS mode decides how it connects to the origin.
+- **Region matters.** Resources live in one region (`us-east-1` here), and the console only shows the region selected.
 
 ## Next steps
 
 - Open port 443, install a Let's Encrypt certificate with Certbot, and move Cloudflare to **Full (strict)** so the whole path is encrypted and verified.
-- Attach an Elastic IP so the A record survives stop/start.
-- Restrict port 80 to Cloudflare's IP ranges so the origin can only be reached through the proxy.
+- Restrict port 80 to Cloudflare's published IP ranges, so the server can only be reached through the proxy.
+- Rebuild the setup as code (Terraform), so it can be created and destroyed repeatably.
 
-See [commands.md](commands.md) for the commands I used and [notes.md](notes.md) for my notes.
+## Repository contents
+
+| File | Purpose |
+|------|---------|
+| [`commands.md`](commands.md) | Every command used, grouped by task |
+| [`notes.md`](notes.md) | Concepts and error codes, plus my lesson notes |
+| [`screenshots/`](screenshots) | Evidence of the setup |
