@@ -1,7 +1,13 @@
+# SSH private keys
 *.pem
+*.key
+
+# Environment variables
 .env
 .env.*
+
+# Terraform
 *.tfstate
 *.tfstate.*
-.terraform/
 *.tfvars
+.terraform/
